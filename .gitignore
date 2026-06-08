@@ -3,21 +3,19 @@ desktop/node_modules/
 node_modules/
 tools/
 
-# 用户数据与产物（隐私 + 体积）
-inbox/
-state/
-library/
-diary/
-assets/music/
+# 用户数据与产物（隐私 + 体积）——忽略目录内容但保留目录占位
+inbox/*
+state/*
+library/*
+diary/*
+assets/music/*
+!inbox/.gitkeep
+!state/.gitkeep
+!library/.gitkeep
+!diary/.gitkeep
+!assets/music/.gitkeep
 
 # 杂项
 .DS_Store
 *.log
-/tmp/
 .claude/
-
-# 保留空目录占位
-!inbox/.gitkeep
-!state/.gitkeep
-!diary/.gitkeep
-!library/.gitkeep

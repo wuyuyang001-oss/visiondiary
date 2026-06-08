@@ -11,11 +11,13 @@ VisionDiary —— 把视频沉淀成「可翻页手帐日记」的引擎
 
 辅助：
   vd status [date]               看每天的进度
-  vd style-from <参考视频> --name <slug>   抽取参考视频素材，供模型提炼成新的剪辑风格
+  vd style-from <视频/链接> --name <slug>   抽取参考素材，供模型提炼成新的剪辑风格
   vd styles                      列出已有剪辑风格
   vd scaffold <date>             生成一个 diary.json 模板(含已 ingest 的 clip 占位)
+  vd watch                       监听 inbox/，新视频拷完即自动 ingest
+  vd fetch <url>                 下载视频链接(B站/抖音/YouTube)到 inbox
 
-只依赖标准库 + 系统里的 ffmpeg / podcast-transcribe。
+只依赖标准库 + 系统里的 ffmpeg / podcast-transcribe(可选) / yt-dlp(链接功能)。
 """
 import argparse, json, os, re, shutil, subprocess, sys, datetime, hashlib
 from pathlib import Path
@@ -40,14 +42,51 @@ def log(*a):
     print("[vd]", *a, flush=True)
 
 
-def run(cmd, quiet=True):
-    """跑命令，返回 (code, stdout+stderr)。"""
-    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       text=True, errors="ignore")
+def run(cmd, quiet=True, timeout=None):
+    """跑命令，返回 (code, stdout+stderr)。超时返回 (124, '...timeout...')。"""
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           text=True, errors="ignore", timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        log("命令超时:", " ".join(str(c) for c in cmd[:4]), "…")
+        return 124, (e.output or "") + "\n[timeout]"
+    except (OSError, FileNotFoundError) as e:
+        return 127, f"[无法执行] {e}"
     if not quiet and p.returncode != 0:
         log("命令失败:", " ".join(str(c) for c in cmd))
         print(p.stdout)
     return p.returncode, p.stdout
+
+
+def safe_load_json(path: Path):
+    """读 JSON，损坏/不存在时返回 (None, 可读错误)，绝不抛异常。"""
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8")), None
+    except FileNotFoundError:
+        return None, f"文件不存在：{path}"
+    except json.JSONDecodeError as e:
+        return None, f"{Path(path).name} 第 {e.lineno} 行附近格式错误：{e.msg}"
+    except OSError as e:
+        return None, f"读取失败 {path}：{e}"
+
+
+# ffmpeg 三条编码路径统一参数，避免成片画质/音量漂移
+def encode_args(fps=30):
+    return ["-r", str(fps), "-c:v", "libx264", "-preset", "veryfast",
+            "-crf", "20", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2"]
+
+
+def atempo_chain(speed):
+    """atempo 单次只支持 [0.5,2.0]，任意倍率拆成链式。"""
+    speed = max(0.25, min(100.0, float(speed)))
+    parts = []
+    while speed > 2.0:
+        parts.append("atempo=2.0"); speed /= 2.0
+    while speed < 0.5:
+        parts.append("atempo=0.5"); speed /= 0.5
+    parts.append(f"atempo={speed:.4f}")
+    return ",".join(parts)
 
 
 def today_str():
@@ -60,6 +99,10 @@ def is_url(s):
 
 def download_url(url, outdir: Path):
     """用 yt-dlp 下载链接视频(支持 B站/抖音/YouTube 等)。返回下载到的文件路径。"""
+    import importlib.util
+    if importlib.util.find_spec("yt_dlp") is None:
+        log("未安装 yt-dlp。请先安装： pip3 install --user yt-dlp")
+        return None
     outdir.mkdir(parents=True, exist_ok=True)
     tmpl = str(outdir / "%(title).60s-%(id)s.%(ext)s")
     log("下载链接视频中：", url)
@@ -80,11 +123,13 @@ def download_url(url, outdir: Path):
 
 
 def cmd_fetch(args):
-    target = INBOX
-    p = download_url(args.url, target)
-    if p:
-        log("已存入 inbox：", p.name)
-        print(str(p.resolve()))
+    if not is_url(args.url):
+        log("请传入 http(s) 链接"); sys.exit(2)
+    p = download_url(args.url, INBOX)
+    if not p:
+        log("下载失败（链接无效 / 站点不支持 / 未装 yt-dlp）"); sys.exit(1)
+    log("已存入 inbox：", p.name)
+    print(str(p.resolve()))
 
 
 def clip_id_for(path: Path):
@@ -101,12 +146,13 @@ def fmt_secs(s):
 # ----------------------------------------------------------------------------- probe
 def probe(video: Path):
     """没有 ffprobe，就解析 `ffmpeg -i` 的 stderr。"""
-    _, out = run([FFMPEG, "-hide_banner", "-i", str(video)])
-    info = {"duration": 0.0, "width": 0, "height": 0, "fps": 0.0, "has_audio": False}
+    _, out = run([FFMPEG, "-hide_banner", "-i", str(video)], timeout=60)
+    info = {"duration": 0.0, "width": 0, "height": 0, "fps": 0.0, "has_audio": False, "ok": False}
     m = re.search(r"Duration:\s*(\d+):(\d+):(\d+\.?\d*)", out)
     if m:
         h, mi, s = m.groups()
         info["duration"] = int(h) * 3600 + int(mi) * 60 + float(s)
+        info["ok"] = True
     m = re.search(r"Stream.*Video.*?(\d{2,5})x(\d{2,5})", out)
     if m:
         info["width"], info["height"] = int(m.group(1)), int(m.group(2))
@@ -118,18 +164,36 @@ def probe(video: Path):
 
 
 # ----------------------------------------------------------------------------- ingest
+def _scene_times(video: Path, dur: float, maxn=8):
+    """场景切换时间点（运动/转场处），让模型也能看到高光帧。"""
+    code, out = run([FFMPEG, "-hide_banner", "-i", str(video),
+                     "-vf", "select='gt(scene,0.4)',showinfo", "-an",
+                     "-f", "null", "-"], timeout=120)
+    ts = []
+    for m in re.finditer(r"pts_time:(\d+\.?\d*)", out):
+        t = float(m.group(1))
+        if 0 < t < dur and all(abs(t - x) > 1.0 for x in ts):
+            ts.append(t)
+    return ts[:maxn]
+
+
 def extract_frames(video: Path, outdir: Path, info: dict):
-    """均匀采样关键帧（时间戳已知，方便模型对齐字幕）。"""
+    """均匀采样 + 场景检测，时间戳已知，方便模型对齐字幕。"""
     outdir.mkdir(parents=True, exist_ok=True)
     dur = max(info["duration"], 0.1)
-    n = int(min(24, max(6, dur / 8)))  # 约每 8s 一帧，6~24 张
+    n = int(min(20, max(6, dur / 8)))  # 约每 8s 一帧
     times = [dur * (i + 0.5) / n for i in range(n)]
+    if info.get("ok") and dur > 4:
+        for t in _scene_times(video, dur):           # 合并场景帧并去重
+            if all(abs(t - x) > 1.0 for x in times):
+                times.append(t)
+    times = sorted(times)[:28]
     frames = []
     for i, t in enumerate(times):
         out = outdir / f"f{i:03d}.jpg"
-        code, _ = run([FFMPEG, "-hide_banner", "-y", "-ss", f"{t:.2f}",
-                       "-i", str(video), "-frames:v", "1",
-                       "-vf", "scale=640:-2", "-q:v", "3", str(out)])
+        run([FFMPEG, "-hide_banner", "-y", "-ss", f"{t:.2f}",
+             "-i", str(video), "-frames:v", "1",
+             "-vf", "scale=640:-2", "-q:v", "3", str(out)], timeout=60)
         if out.exists():
             frames.append({"file": out.name, "t": round(t, 2)})
     return frames
@@ -139,22 +203,26 @@ def extract_transcript(video: Path, clipdir: Path, info: dict, model="small"):
     if not info["has_audio"]:
         return None
     wav = clipdir / "audio.wav"
-    code, _ = run([FFMPEG, "-hide_banner", "-y", "-i", str(video),
-                   "-vn", "-ac", "1", "-ar", "16000", str(wav)])
-    if not wav.exists() or wav.stat().st_size < 1000:
-        return None
-    log("转写中文逐字稿(mlx-whisper)…", wav.name)
-    code, out = run([sys.executable, TRANSCRIBE, str(wav),
-                     "--model", model, "--out-dir", str(clipdir)])
-    txt = clipdir / "audio.txt"
-    if code != 0 or not txt.exists():
-        log("转写失败/无字幕：", out[-300:])
-        return None
     try:
-        wav.unlink()
-    except OSError:
-        pass
-    return txt.name
+        run([FFMPEG, "-hide_banner", "-y", "-i", str(video),
+             "-vn", "-ac", "1", "-ar", "16000", str(wav)], timeout=120)
+        if not wav.exists() or wav.stat().st_size < 1000:
+            return None
+        log("转写中文逐字稿(mlx-whisper)…", wav.name)
+        # 转写超时按时长估算（至少 5 分钟，约 1x 实时上限），超时回退无字幕
+        tlimit = max(300, int(info.get("duration", 0) * 1.5) + 120)
+        code, out = run([sys.executable, TRANSCRIBE, str(wav),
+                         "--model", model, "--out-dir", str(clipdir)], timeout=tlimit)
+        txt = clipdir / "audio.txt"
+        if code != 0 or not txt.exists():
+            log("转写失败/超时，继续(仅靠关键帧)：", out[-200:])
+            return None
+        return txt.name
+    finally:
+        try:
+            wav.unlink()
+        except OSError:
+            pass
 
 
 def ingest_one(video: Path, date: str, model="small"):
@@ -162,8 +230,11 @@ def ingest_one(video: Path, date: str, model="small"):
     clipdir = STATE / date / "clips" / cid
     manifest_path = clipdir / "manifest.json"
     if manifest_path.exists():
-        log("已 ingest，跳过：", cid)
-        return json.loads(manifest_path.read_text())
+        m, err = safe_load_json(manifest_path)
+        if m and m.get("frames"):
+            log("已 ingest，跳过：", cid)
+            return m
+        log("manifest 损坏/不完整，重新 ingest：", cid)   # 损坏则重做而非崩溃
     clipdir.mkdir(parents=True, exist_ok=True)
     log("ingest:", video.name, "->", cid)
     info = probe(video)
@@ -214,7 +285,11 @@ def load_manifests(date):
         for cd in sorted(d.iterdir()):
             mp = cd / "manifest.json"
             if mp.exists():
-                out.append(json.loads(mp.read_text()))
+                m, err = safe_load_json(mp)
+                if m:
+                    out.append(m)
+                else:
+                    log("跳过损坏的 manifest：", err)
     return out
 
 
@@ -366,7 +441,8 @@ def write_ass(text, duration, style, w, h, out: Path):
     mv = int(cap.get("margin_v", 60))
     align = {"bottom": 2, "center": 5, "top": 8}.get(cap.get("position", "bottom"), 2)
     end = f"{int(duration//3600):d}:{int(duration%3600//60):02d}:{duration%60:05.2f}"
-    safe = (text or "").replace("\n", "\\N")
+    # ASS 里 { } 是 override 块定界符，反斜杠也要先转义
+    safe = (text or "").replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}").replace("\n", "\\N")
     content = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {w}
@@ -395,8 +471,8 @@ def build_vf(style, src_w, src_h):
         if mode == "pad":
             chain.append(f"scale={tw}:{th}:force_original_aspect_ratio=decrease")
             chain.append(f"pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2:black")
-        else:  # crop (cinematic bars)
-            chain.append(f"crop=iw:min(ih\\,iw*{th}/{tw})")
+        else:  # crop：按目标宽高比居中裁剪（横屏裁上下，竖屏裁左右，都不变形）
+            chain.append(f"crop='min(iw\\,ih*{tw}/{th})':'min(ih\\,iw*{th}/{tw})'")
             chain.append(f"scale={tw}:{th}")
     col = style.get("color", {})
     if col.get("eq"):
@@ -411,56 +487,59 @@ def build_vf(style, src_w, src_h):
     return ",".join(chain), (tw or src_w, th or src_h)
 
 
-def render_segment(src: Path, seg, style, idx, workdir: Path, dims):
-    """裁一段并归一化参数，输出 workdir/seg{idx}.mp4。"""
-    start = float(seg["start"]); end = float(seg["end"])
-    dur = max(0.1, end - start)
-    speed = float(style.get("speed", 1.0))
+def render_segment(src: Path, seg, style, idx, workdir: Path, info):
+    """裁一段并归一化参数，输出 workdir/seg{idx}.mp4。出错返回 (None, 原因)。"""
+    if info is None:
+        info = probe(src)
+    dur_total = info.get("duration", 0)
+    try:
+        start = float(seg.get("start", 0)); end = float(seg.get("end", 0))
+    except (TypeError, ValueError):
+        return None, f"片段 {idx} 的 start/end 不是数字"
+    # 越界裁剪：把 [start,end] 夹到 [0, 视频时长]
+    if dur_total and dur_total > 0:
+        start = max(0.0, min(start, dur_total))
+        end = max(0.0, min(end, dur_total))
+    if end - start < 0.1:
+        return None, f"片段 [{start:.1f},{end:.1f}] 越界/过短，已跳过"
+    dur = end - start
+    speed = max(0.25, float(style.get("speed", 1.0)))
+    out_dur = dur / speed
     out = workdir / f"seg{idx:03d}.mp4"
-    info = probe(src)
     vf, (tw, th) = build_vf(style, info["width"], info["height"])
-    # 字幕
+    # 字幕 + 段落淡入淡出 —— 注意都在 setpts 之前，用【原始】dur 计时
     if seg.get("caption"):
         ass = workdir / f"seg{idx:03d}.ass"
-        write_ass(seg["caption"], dur / speed, style, tw, th, ass)
+        write_ass(seg["caption"], dur, style, tw, th, ass)
         vf += f",ass='{esc_ass_path(str(ass))}'"
-    # 段落淡入淡出
     sf = float(style.get("pacing", {}).get("seg_fade", 0.0))
-    if sf > 0 and dur / speed > 2 * sf:
-        d = dur / speed
-        vf += f",fade=t=in:st=0:d={sf},fade=t=out:st={d-sf:.2f}:d={sf}"
+    if sf > 0 and dur > 2 * sf:
+        vf += f",fade=t=in:st=0:d={sf},fade=t=out:st={dur-sf:.2f}:d={sf}"
     if speed != 1.0:
-        vf += f",setpts={1.0/speed:.4f}*PTS"
-    out_dur = dur / speed
+        vf += f",setpts={1.0/speed:.4f}*PTS"   # 变速放最后，重排时间轴
     has_audio = info["has_audio"]
 
-    # 所有输入必须排在输出选项之前
     cmd = [FFMPEG, "-hide_banner", "-y", "-ss", f"{start:.2f}", "-t", f"{dur:.2f}",
            "-i", str(src)]
     if not has_audio:
-        # 注入静音轨，保证 concat 时各段轨道一致
         cmd += ["-f", "lavfi", "-t", f"{out_dur:.2f}",
                 "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
-    # 输出选项
     cmd += ["-vf", vf]
     if has_audio:
         af = []
         if speed != 1.0:
-            af.append(f"atempo={min(2.0,max(0.5,speed)):.3f}")
-        if sf > 0:
+            af.append(atempo_chain(speed))         # 任意倍率拆成链式 atempo
+        if sf > 0 and out_dur > 2 * sf:            # 音频淡化在变速【之后】的时间轴
             af.append(f"afade=t=in:st=0:d={sf},afade=t=out:st={out_dur-sf:.2f}:d={sf}")
         if af:
             cmd += ["-af", ",".join(af)]
     else:
         cmd += ["-map", "0:v", "-map", "1:a", "-shortest"]
-    cmd += ["-r", str(style.get("fps", 30)), "-c:v", "libx264", "-preset", "veryfast",
-            "-crf", "20", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", str(out)]
-    code, o = run(cmd)
-    if not out.exists():
-        log("段渲染失败:", seg, o[-300:])
-        return None
-    return out
+    cmd += encode_args(style.get("fps", 30)) + [str(out)]
+    code, o = run(cmd, timeout=900)
+    if code != 0 or not out.exists():
+        return None, f"片段 {idx} ffmpeg 失败：{o.strip().splitlines()[-1] if o.strip() else 'unknown'}"
+    return out, None
 
 
 def concat_segments(segfiles, out: Path, style, workdir):
@@ -477,43 +556,43 @@ def concat_segments(segfiles, out: Path, style, workdir):
             post_bgm(out, style)
             return out
         log("xfade 失败，回退硬切")
-    # 硬切：concat demuxer（参数已归一化）
+    # 硬切：concat demuxer（参数已归一化）。文件名里的单引号要转义
     listf = workdir / "concat.txt"
-    listf.write_text("".join(f"file '{f.resolve()}'\n" for f in segfiles))
+    listf.write_text("".join(
+        "file '%s'\n" % str(f.resolve()).replace("'", "'\\''") for f in segfiles))
     code, o = run([FFMPEG, "-hide_banner", "-y", "-f", "concat", "-safe", "0",
-                   "-i", str(listf), "-c", "copy", str(out)])
-    if not out.exists():
-        # copy 失败则重编码
+                   "-i", str(listf), "-c", "copy", str(out)], timeout=600)
+    if code != 0 or not out.exists():
         run([FFMPEG, "-hide_banner", "-y", "-f", "concat", "-safe", "0",
-             "-i", str(listf), "-c:v", "libx264", "-crf", "20",
-             "-c:a", "aac", str(out)])
+             "-i", str(listf)] + encode_args(style.get("fps", 30)) + [str(out)], timeout=900)
     post_bgm(out, style)
     return out if out.exists() else None
 
 
 def concat_xfade(segfiles, out: Path, dur, style):
-    """用 xfade + acrossfade 链式交叉淡化。"""
-    durs = []
-    for f in segfiles:
-        durs.append(probe(f)["duration"])
+    """用 xfade + acrossfade 链式交叉淡化；对过短片段做兜底。"""
+    durs = [probe(f)["duration"] for f in segfiles]
+    # 实际交叉时长不能超过相邻段时长的一半，否则 offset 会算错甚至为负
+    safe = min([dur] + [d / 2 for d in durs if d > 0]) if durs else dur
+    if safe <= 0.05:
+        return False
     inputs = []
     for f in segfiles:
         inputs += ["-i", str(f)]
     vlabel = "0:v"; alabel = "0:a"; filt = []
-    offset = durs[0] - dur
+    offset = max(0.0, durs[0] - safe)
     for i in range(1, len(segfiles)):
         nv = f"v{i}"; na = f"a{i}"
-        filt.append(f"[{vlabel}][{i}:v]xfade=transition=fade:duration={dur}:offset={offset:.2f}[{nv}]")
-        filt.append(f"[{alabel}][{i}:a]acrossfade=d={dur}[{na}]")
+        filt.append(f"[{vlabel}][{i}:v]xfade=transition=fade:duration={safe:.2f}:offset={offset:.2f}[{nv}]")
+        filt.append(f"[{alabel}][{i}:a]acrossfade=d={safe:.2f}:c1=tri:c2=tri[{na}]")
         vlabel, alabel = nv, na
-        offset += durs[i] - dur
+        offset = max(0.0, offset + durs[i] - safe)
     cmd = [FFMPEG, "-hide_banner", "-y"] + inputs + \
           ["-filter_complex", ";".join(filt),
-           "-map", f"[{vlabel}]", "-map", f"[{alabel}]",
-           "-c:v", "libx264", "-crf", "20", "-pix_fmt", "yuv420p",
-           "-c:a", "aac", str(out)]
-    run(cmd)
-    return out.exists()
+           "-map", f"[{vlabel}]", "-map", f"[{alabel}]"] + \
+          encode_args(style.get("fps", 30)) + [str(out)]
+    code, _ = run(cmd, timeout=900)
+    return code == 0 and out.exists()
 
 
 def post_bgm(video: Path, style):
@@ -534,9 +613,15 @@ def post_bgm(video: Path, style):
     code, o = run([FFMPEG, "-hide_banner", "-y", "-i", str(video),
                    "-stream_loop", "-1", "-i", str(bgmp),
                    "-filter_complex", fc, "-map", "0:v", "-map", "[a]",
-                   "-c:v", "copy", "-c:a", "aac", "-shortest", str(tmp)])
-    if tmp.exists():
+                   "-c:v", "copy", "-c:a", "aac", "-shortest", str(tmp)], timeout=600)
+    if code == 0 and tmp.exists():
         tmp.replace(video)
+    else:
+        log("BGM 混音失败，保留无配乐版本：", o.strip()[-160:])
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
 
 
 # ----------------------------------------------------------------------------- render: orchestration
@@ -547,38 +632,56 @@ def cmd_render(args):
         log("缺少 diary.json，请先 ingest + 让模型填写：", diary_path)
         log("或先生成模板： vd scaffold", date)
         return
-    diary = json.loads(diary_path.read_text())
+    diary, err = safe_load_json(diary_path)
+    if diary is None:
+        log("diary.json 读取失败：", err)
+        sys.exit(1)
     outdir = DIARY / date
+    # 覆盖前备份上一版手帐，避免手痒重剪丢掉满意的成片
+    if (outdir / "index.html").exists():
+        bak = outdir / ".history" / datetime.datetime.now().strftime("%H%M%S")
+        bak.mkdir(parents=True, exist_ok=True)
+        for f in outdir.glob("*.html"):
+            shutil.copy(f, bak / f.name)
+        log("已备份上一版到", bak)
     adir = outdir / "assets"
     adir.mkdir(parents=True, exist_ok=True)
 
-    rendered = []
+    rendered, skipped = [], []
     for clip in diary.get("clips", []):
         if not clip.get("include", True):
             continue
-        cid = clip["clip_id"]
+        cid = clip.get("clip_id", "?")
         man_p = STATE / date / "clips" / cid / "manifest.json"
-        if not man_p.exists():
-            log("找不到 manifest，跳过：", cid); continue
-        man = json.loads(man_p.read_text())
-        src = Path(man["source_path"])
+        man, merr = safe_load_json(man_p)
+        if man is None:
+            skipped.append(f"{cid}: 素材缺失/损坏({merr})"); continue
+        src = Path(man.get("source_path", ""))
         if not src.exists():
-            log("源视频丢失，跳过：", src); continue
+            skipped.append(f"{cid}: 源视频已移动/删除"); continue
+        info = probe(src)
+        if not info.get("ok"):
+            skipped.append(f"{cid}: 源视频无法解析（可能已损坏）"); continue
         style = load_style(clip.get("style", "documentary"))
         work = STATE / date / "clips" / cid / "work"
         if work.exists():
-            shutil.rmtree(work)
+            shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True)
-        log(f"剪辑 {cid}  风格={style.get('name')}  段数={len(clip.get('segments',[]))}")
+        segs = clip.get("segments", [])
+        log(f"剪辑 {cid}  风格={style.get('name')}  段数={len(segs)}")
         segfiles = []
-        for i, seg in enumerate(clip.get("segments", [])):
-            sf = render_segment(src, seg, style, i, work, None)
+        for i, seg in enumerate(segs):
+            log(f"  正在剪辑第 {i+1}/{len(segs)} 段…")
+            sf, serr = render_segment(src, seg, style, i, work, info)
             if sf:
                 segfiles.append(sf)
+            else:
+                skipped.append(f"{cid} 段{i+1}: {serr}")
         if not segfiles:
-            log("  无可用片段"); continue
+            skipped.append(f"{cid}: 无可用片段"); shutil.rmtree(work, ignore_errors=True); continue
         out_mp4 = adir / f"{cid}.mp4"
-        concat_segments(segfiles, out_mp4, style, work)
+        if not concat_segments(segfiles, out_mp4, style, work):
+            skipped.append(f"{cid}: 合成失败"); shutil.rmtree(work, ignore_errors=True); continue
         # 海报帧
         poster = adir / f"{cid}.jpg"
         cov = clip.get("cover_frame")
@@ -612,10 +715,19 @@ def cmd_render(args):
             photo_rel.append(f"assets/{dest.name}")
     diary["_photos"] = photo_rel
 
+    if not rendered and not diary.get("diary_text"):
+        log("⚠ 没有任何片段渲染成功，未生成手帐。原因：")
+        for s in skipped:
+            log("   -", s)
+        sys.exit(1)
+
     html = build_book_html(diary)
     (outdir / "index.html").write_text(html, encoding="utf-8")
     log("✅ 手帐已生成：", outdir / "index.html")
-    log(f"   剪辑 {len(rendered)} 段，照片 {len(photo_rel)} 张")
+    log(f"   剪辑成功 {len(rendered)} 段，照片 {len(photo_rel)} 张" +
+        (f"，跳过 {len(skipped)} 处" if skipped else ""))
+    for s in skipped:
+        log("   ⚠ 跳过：", s)
     print(str((outdir / "index.html").resolve()))
 
 
@@ -841,9 +953,11 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 def cmd_status(args):
     if args.date:
         dates = [args.date]
-    else:
+    elif STATE.exists():
         dates = sorted([p.name for p in STATE.iterdir()
                         if p.is_dir() and re.match(r"\d{4}-\d{2}-\d{2}", p.name)])
+    else:
+        dates = []
     if not dates:
         log("还没有任何素材。把视频放进 inbox/ 然后 vd ingest"); return
     for d in dates:
@@ -894,6 +1008,8 @@ def cmd_watch(args):
 
 # ----------------------------------------------------------------------------- main
 def main():
+    for d in (INBOX, STATE, DIARY, LIB, STYLES, ASSETS / "music"):  # 首次运行自建目录
+        d.mkdir(parents=True, exist_ok=True)
     ap = argparse.ArgumentParser(prog="vd", description="VisionDiary 引擎")
     sub = ap.add_subparsers(dest="cmd")
 

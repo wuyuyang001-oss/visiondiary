@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld("vd", {
   writeDiary: (date, text) => ipcRenderer.invoke("writeDiary", date, text),
   diaryUrl: (date) => ipcRenderer.invoke("diaryUrl", date),
   openExternal: (t) => ipcRenderer.invoke("openExternal", t),
+  openDiary: (date) => ipcRenderer.invoke("openDiary", date),
   ingest: (date) => ipcRenderer.invoke("ingest", date),
   scaffold: (date, style) => ipcRenderer.invoke("scaffold", date, style),
   render: (date) => ipcRenderer.invoke("render", date),

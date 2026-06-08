@@ -37,6 +37,7 @@ window.vd = {
   addFiles: async () => ({ added: 0 }),
   pathForFile: () => "",
   openExternal: () => {},
+  openDiary: () => {},
   onLog: () => {},
   onDone: () => {},
 };

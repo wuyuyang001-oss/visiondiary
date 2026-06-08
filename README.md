@@ -4,7 +4,15 @@
 
 模型（Claude）会「看」你的视频 —— 读关键帧 + 中文逐字稿，理解这一天，
 按你选的**剪辑风格**剪成短片，再配上手写体的文字、照片，
-拼成一本能翻页的电子手帐（单个 HTML，离线可看，可分享）。
+拼成一本能翻页的电子手帐（一个 `index.html` + 同目录 `assets/`，离线可看；
+分享时连同 `assets/` 文件夹一起发，或打包整个日期目录）。
+
+> ⚠️ **平台**：目前在 **macOS（Apple Silicon）** 上验证。中文逐字稿用 `podcast-transcribe`
+> （底层 mlx-whisper，仅 Apple Silicon）；其它平台可跳过转写——**无字幕也能正常出片**，
+> 仅靠关键帧理解。剪辑/翻页书本身跨平台。
+
+> 🧠 **"理解视频"这一环由 Claude 完成**（读关键帧+逐字稿写 `diary.json`），
+> 目前通过 Claude Code 对话或手填模板触发，本仓库不内置可独立运行的视觉模型。
 
 ---
 
@@ -112,9 +120,37 @@ adb 在 `tools/platform-tools/`（已随项目下载，免安装）。
 
 ---
 
-## 依赖
-- `ffmpeg`（已装，imageio 静态构建，带 libass/freetype）
-- `podcast-transcribe`（已装，中文逐字稿，走 ModelScope 国内 CDN）
-- Python 3（仅标准库）
+## 桌面端（可选，可视化控制台）
+
+```bash
+cd desktop
+npm install        # 装 Electron（国内可：npm i --registry=https://registry.npmmirror.com）
+npm start          # 启动 VisionDiary 桌面应用
+```
+四个标签：**工作台**（拖视频 / 粘链接下载 / 归集）、**理解与剪辑**（看关键帧+逐字稿、编辑 `diary.json`、渲染）、**手帐**（内嵌翻页书）、**风格**（从参考视频提炼新风格）。
+依赖系统 `python3` 在 PATH（桌面端通过它调用 `bin/vd.py` 同一套引擎）。
+
+界面改动想在沙箱里验证、不启动真应用：`bash desktop/qa/build.sh` 后用浏览器打开 `/tmp/vd_qa`。
+
+---
+
+## 依赖与获取
+
+| 依赖 | 用途 | 获取 |
+|------|------|------|
+| `ffmpeg`（带 libass/freetype） | 剪辑、烧字幕、抽帧 | 放进 PATH 或 `~/.local/bin`（如 imageio 静态构建）。**注意本项目所用构建无 `ffprobe`**，元数据由解析 `ffmpeg -i` 得到 |
+| Python 3 | 引擎，仅标准库 | 系统自带 |
+| `podcast-transcribe`（mlx-whisper，**仅 Apple Silicon**） | 中文逐字稿，走 ModelScope 国内 CDN | 独立命令行工具；缺失则跳过转写，仅靠关键帧 |
+| `yt-dlp` | `vd fetch <url>` / 从链接提炼风格 | `pip3 install --user yt-dlp` |
+| Electron | 桌面端 | `cd desktop && npm install` |
+| `adb`（仅安卓抓取） | 从安卓手机拉视频 | `tools/` 未入库，按需下官方 platform-tools |
 
 字幕中文字体用 `Hiragino Sans GB`（可在 `bin/vd.py` 顶部 `CJK_FONT` 改）。
+
+## 子命令一览
+`ingest`（归集）· `scaffold`（生成 diary.json 模板）· `render`（剪辑+生成手帐）·
+`status`（进度）· `styles`（列风格）· `style-from <视频/链接>`（提炼风格）·
+`watch`（监听 inbox 自动归集）· `fetch <url>`（下载链接到 inbox）
+
+## License
+[MIT](LICENSE)

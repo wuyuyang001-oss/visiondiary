@@ -3,6 +3,18 @@ const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 let curDate = null;
 
+function esc(s) {                       // 防 XSS：所有外部字符串进 innerHTML 前转义
+  return String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function toast(msg, ok) {               // 顶部横幅，把错误/结果摆到用户眼前
+  let t = document.getElementById("toast");
+  if (!t) { t = document.createElement("div"); t.id = "toast"; document.body.appendChild(t); }
+  t.textContent = msg;
+  t.className = ok ? "ok" : "bad";
+  t.style.display = "block";
+  clearTimeout(t._h); t._h = setTimeout(() => { t.style.display = "none"; }, 6000);
+}
 function fmtMB(b) { return (b / 1048576).toFixed(1) + "MB"; }
 function fmtSecs(s) { s = Math.round(s || 0); return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; }
 function log(line) {
@@ -69,14 +81,26 @@ $("#pickBtn").addEventListener("click", async () => {
   refreshInbox();
 });
 $("#ingestBtn").addEventListener("click", async () => {
-  setBusy(true); await window.vd.ingest(curDate); setBusy(false);
+  setBusy(true);
+  const r = await window.vd.ingest(curDate);
+  setBusy(false);
   refreshAll();
+  if (r && r.code === 0) {
+    toast("已归集素材，去「理解与剪辑」让 Claude 看关键帧写决策 →", true);
+    document.querySelector('.navitem[data-tab="edit"]').click();   // 自动衔接下一步
+  } else {
+    toast("归集失败，详见运行日志", false);
+  }
 });
 $("#fetchBtn").addEventListener("click", async () => {
   const url = $("#urlInput").value.trim();
   if (!url) return;
-  setBusy(true); await window.vd.fetch(url); setBusy(false);
-  $("#urlInput").value = ""; refreshInbox();
+  setBusy(true);
+  const r = await window.vd.fetch(url);
+  setBusy(false);
+  refreshInbox();
+  if (r && r.code === 0) { toast("已下载到 inbox ✓", true); $("#urlInput").value = ""; }
+  else { toast("下载失败（链接无效/站点不支持/未装 yt-dlp），详见日志", false); }
 });
 
 // 拖拽
@@ -98,10 +122,10 @@ async function loadEdit() {
   } else {
     $("#clipsView").innerHTML = clips.map((c, i) => `
       <div class="clipblock">
-        <div class="ch"><b>${c.source_name}</b><span class="cid">${fmtSecs(c.duration)} · ${c.width}x${c.height}</span></div>
+        <div class="ch"><b>${esc(c.source_name)}</b><span class="cid">${fmtSecs(c.duration)} · ${esc(c.width)}x${esc(c.height)}</span></div>
         <div class="frames">${c.frames.map((f) =>
-          `<div class="fr"><img src="${f.url}"><span class="ft">${fmtSecs(f.t)}</span></div>`).join("")}</div>
-        ${c.transcript ? `<button class="ghost mini trtoggle" data-i="${i}">逐字稿</button><div class="tr" id="tr${i}">${c.transcript}</div>` : '<div class="hint" style="margin-top:6px">（无音轨/字幕）</div>'}
+          `<div class="fr"><img src="${encodeURI(f.url)}"><span class="ft">${fmtSecs(f.t)}</span></div>`).join("")}</div>
+        ${c.transcript ? `<button class="ghost mini trtoggle" data-i="${i}">逐字稿</button><div class="tr" id="tr${i}">${esc(c.transcript)}</div>` : '<div class="hint" style="margin-top:6px">（无音轨/字幕）</div>'}
       </div>`).join("");
     $$(".trtoggle").forEach((b) => b.addEventListener("click", () => $("#tr" + b.dataset.i).classList.toggle("show")));
   }
@@ -125,11 +149,20 @@ $("#copyPromptBtn").addEventListener("click", () => {
   log("已复制指令，去 Claude Code 对话里粘贴即可。");
 });
 $("#renderBtn").addEventListener("click", async () => {
-  const r = await window.vd.writeDiary(curDate, $("#diaryJson").value);
-  if (!r.ok) { $("#jsonErr").textContent = "先修正 JSON：" + r.error; return; }
-  setBusy(true); await window.vd.render(curDate); setBusy(false);
+  const w = await window.vd.writeDiary(curDate, $("#diaryJson").value);
+  if (!w.ok) { $("#jsonErr").textContent = w.error; toast(w.error, false); return; }
+  $("#jsonErr").textContent = "";
+  setBusy(true);
+  const r = await window.vd.render(curDate);
+  setBusy(false);
   refreshDates();
-  document.querySelector('.navitem[data-tab="book"]').click();
+  if (r && r.code === 0) {
+    toast("手帐已生成 ✓", true);
+    document.querySelector('.navitem[data-tab="book"]').click();   // 成功才跳转
+  } else {
+    toast("渲染未成功：" + (r && r.out ? r.out.split("\n").filter(Boolean).slice(-1)[0] : "见运行日志"), false);
+    $("#console").classList.remove("collapsed");                    // 失败留在原页并展开日志
+  }
 });
 
 // ---------- 手帐 ----------
@@ -140,20 +173,17 @@ async function loadBook() {
   if (url) { wv.src = url; wv.style.display = "block"; empty.style.display = "none"; }
   else { wv.style.display = "none"; empty.style.display = "block"; }
 }
-$("#openExtBtn").addEventListener("click", async () => {
-  const url = await window.vd.diaryUrl(curDate);
-  if (url) window.vd.openExternal(url);
-});
+$("#openExtBtn").addEventListener("click", () => window.vd.openDiary(curDate));
 
 // ---------- 风格 ----------
 async function loadStyles() {
   const styles = await window.vd.styles();
   $("#styleCards").innerHTML = styles.map((s) => `
     <div class="stylecard">
-      <div class="name">${s.display || s.slug}</div>
-      <div class="slug">${s.slug}</div>
-      <div class="desc">${s.description || ""}</div>
-      <span class="asp">画幅 ${s.aspect || "original"}</span>
+      <div class="name">${esc(s.display || s.slug)}</div>
+      <div class="slug">${esc(s.slug)}</div>
+      <div class="desc">${esc(s.description || "")}</div>
+      <span class="asp">画幅 ${esc(s.aspect || "original")}</span>
     </div>`).join("") || '<div class="empty">还没有风格</div>';
 }
 async function extractRef(src) {
@@ -166,9 +196,9 @@ async function extractRef(src) {
   if (!ref) { $("#refResult").innerHTML = '<div class="err">抽取失败，看运行日志</div>'; return; }
   const prompt = `分析 VisionDiary 参考视频 state/_style_refs/${name}/frames 的关键帧（和 ref.json/逐字稿），总结它的节奏、调色、字幕、画幅，写出 styles/${name}.json 作为新剪辑风格。`;
   $("#refResult").innerHTML = `
-    <div class="okline">✅ 已抽取 ${ref.frames.length} 帧到 <code>_style_refs/${name}</code></div>
-    <div class="frames refframes">${ref.frames.map((f) => `<div class="fr"><img src="${f.url}"><span class="ft">${fmtSecs(f.t)}</span></div>`).join("")}</div>
-    <button class="ghost" id="refCopyBtn">📋 复制给 Claude：分析并生成 ${name} 风格</button>`;
+    <div class="okline">✅ 已抽取 ${ref.frames.length} 帧到 <code>_style_refs/${esc(name)}</code></div>
+    <div class="frames refframes">${ref.frames.map((f) => `<div class="fr"><img src="${encodeURI(f.url)}"><span class="ft">${fmtSecs(f.t)}</span></div>`).join("")}</div>
+    <button class="ghost" id="refCopyBtn">📋 复制给 Claude：分析并生成 ${esc(name)} 风格</button>`;
   $("#refCopyBtn").onclick = () => { navigator.clipboard.writeText(prompt); log("已复制提炼指令，去对话里粘贴。"); };
 }
 $("#refUrlBtn").addEventListener("click", () => {

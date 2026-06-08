@@ -44,7 +44,29 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
 
+// 安全收口：webview 只许加载 diary/ 下的 file://，且强制隔离、禁脚本导航/新窗口
+app.on("web-contents-created", (_e, contents) => {
+  contents.on("will-attach-webview", (e, webPreferences, params) => {
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    const ok = (params.src || "").startsWith("file://" + DIARY) ||
+               (params.src || "").startsWith("file://" + path.join(DIARY, ""));
+    if (!ok && params.src && params.src !== "about:blank") e.preventDefault();
+  });
+  contents.setWindowOpenHandler(() => ({ action: "deny" }));
+  contents.on("will-navigate", (e, url) => {
+    if (!url.startsWith("file://")) e.preventDefault();
+  });
+});
+
 // ---------- 工具 ----------
+const isDate = (d) => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d);
+const SAFE_NAME = /^[A-Za-z0-9_一-鿿-]{1,64}$/;
+function insideRoot(p) {                       // 防 ../ 路径穿越
+  const r = path.resolve(p);
+  return r === ROOT || r.startsWith(ROOT + path.sep);
+}
 function todayStr() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -138,12 +160,15 @@ ipcMain.handle("dates", () => {
 });
 
 ipcMain.handle("clips", (_e, date) => {
+  if (!isDate(date)) return [];
   const clipsDir = path.join(STATE, date, "clips");
   if (!fs.existsSync(clipsDir)) return [];
   return fs.readdirSync(clipsDir).map((cid) => {
     const mp = path.join(clipsDir, cid, "manifest.json");
     if (!fs.existsSync(mp)) return null;
-    const m = JSON.parse(fs.readFileSync(mp, "utf8"));
+    let m;
+    try { m = JSON.parse(fs.readFileSync(mp, "utf8")); }
+    catch (e) { return null; }                    // 单个坏 manifest 跳过，不白屏
     const framesDir = path.join(clipsDir, cid, "frames");
     const frames = (m.frames || []).map((f) => ({
       t: f.t, file: f.file,
@@ -169,41 +194,60 @@ ipcMain.handle("styles", () => {
 });
 
 ipcMain.handle("readDiary", (_e, date) => {
+  if (!isDate(date)) return "";
   const p = path.join(STATE, date, "diary.json");
   return fs.existsSync(p) ? fs.readFileSync(p, "utf8") : "";
 });
 ipcMain.handle("writeDiary", (_e, date, text) => {
+  if (!isDate(date)) return { ok: false, error: "日期非法" };
   try {
     JSON.parse(text);                          // 校验
-    fs.mkdirSync(path.join(STATE, date), { recursive: true });
-    fs.writeFileSync(path.join(STATE, date, "diary.json"), text, "utf8");
-    return { ok: true };
   } catch (e) {
-    return { ok: false, error: String(e.message || e) };
+    const m = /position (\d+)/.exec(e.message || "");
+    let where = "";
+    if (m) {                                    // 把字符偏移换算成行号，给可读提示
+      const line = text.slice(0, +m[1]).split("\n").length;
+      where = `第 ${line} 行附近`;
+    }
+    return { ok: false, error: `JSON 格式有误${where ? "（" + where + "）" : ""}：${e.message}` };
   }
+  fs.mkdirSync(path.join(STATE, date), { recursive: true });
+  fs.writeFileSync(path.join(STATE, date, "diary.json"), text, "utf8");
+  return { ok: true };
 });
 
 ipcMain.handle("diaryUrl", (_e, date) => {
+  if (!isDate(date)) return "";
   const p = path.join(DIARY, date, "index.html");
   return fs.existsSync(p) ? "file://" + p : "";
 });
 ipcMain.handle("openExternal", (_e, target) => {
-  if (target.startsWith("file://") || target.startsWith("http")) shell.openExternal(target);
-  else shell.openPath(target);
+  // 只放行 http(s)，拒绝 file:// 等本地协议
+  if (typeof target === "string" && /^https?:\/\//.test(target)) shell.openExternal(target);
+});
+// 在系统默认浏览器里打开本地手帐（仅限 diary/ 下，校验后用 openPath）
+ipcMain.handle("openDiary", (_e, date) => {
+  if (!isDate(date)) return;
+  const p = path.join(DIARY, date, "index.html");
+  if (fs.existsSync(p) && insideRoot(p)) shell.openPath(p);
 });
 
 // 长任务：ingest / scaffold / render —— 用事件回传日志
 ipcMain.handle("ingest", async (_e, date) => {
+  if (!isDate(date)) return { code: 2, out: "日期非法" };
   emit("log", `\n▶ 归集素材 ${date} …`);
   const r = await runVd(["ingest", "--date", date], (l) => emit("log", l));
   emit("done", { task: "ingest", code: r.code });
   return r;
 });
 ipcMain.handle("scaffold", async (_e, date, style) => {
-  const r = await runVd(["scaffold", date, "--style", style || "documentary"], (l) => emit("log", l));
+  if (!isDate(date)) return { code: 2, out: "日期非法" };
+  const st = SAFE_NAME.test(style || "") ? style : "documentary";
+  const r = await runVd(["scaffold", date, "--style", st], (l) => emit("log", l));
   return r;
 });
 ipcMain.handle("render", async (_e, date) => {
+  if (!isDate(date)) return { code: 2, out: "日期非法" };
   emit("log", `\n▶ 渲染手帐 ${date} …`);
   const r = await runVd(["render", date], (l) => emit("log", l));
   emit("done", { task: "render", code: r.code });
@@ -212,6 +256,7 @@ ipcMain.handle("render", async (_e, date) => {
 
 // 下载视频链接到 inbox（B站/抖音/YouTube 等）
 ipcMain.handle("fetch", async (_e, url) => {
+  if (typeof url !== "string" || !/^https?:\/\//.test(url)) return { code: 2, out: "请输入 http(s) 链接" };
   emit("log", `\n▶ 下载链接 ${url} …`);
   const r = await runVd(["fetch", url], (l) => emit("log", l));
   emit("done", { task: "fetch", code: r.code });
@@ -220,6 +265,8 @@ ipcMain.handle("fetch", async (_e, url) => {
 
 // 从参考视频(链接或本地)抽素材，供 Claude 提炼成风格
 ipcMain.handle("styleFrom", async (_e, src, name) => {
+  if (name && !SAFE_NAME.test(name)) return { code: 2, out: "风格名只能是字母数字汉字-_" };
+  if (typeof src !== "string" || !src) return { code: 2, out: "缺少参考视频" };
   emit("log", `\n▶ 抽取参考素材 → 风格「${name}」 …`);
   const args = ["style-from", src];
   if (name) args.push("--name", name);
@@ -230,10 +277,12 @@ ipcMain.handle("styleFrom", async (_e, src, name) => {
 
 // 列出某个风格参考的关键帧（供 app 展示，让 Claude 据此提炼）
 ipcMain.handle("styleRef", (_e, name) => {
+  if (!SAFE_NAME.test(name || "")) return null;
   const refdir = path.join(STATE, "_style_refs", name);
   const refp = path.join(refdir, "ref.json");
-  if (!fs.existsSync(refp)) return null;
-  const ref = JSON.parse(fs.readFileSync(refp, "utf8"));
+  if (!fs.existsSync(refp) || !insideRoot(refdir)) return null;
+  let ref;
+  try { ref = JSON.parse(fs.readFileSync(refp, "utf8")); } catch (e) { return null; }
   const framesDir = path.join(refdir, "frames");
   ref.frames = (ref.frames || []).map((f) => ({ t: f.t, url: "file://" + path.join(framesDir, f.file) }));
   return ref;
