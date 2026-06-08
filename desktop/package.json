@@ -1,0 +1,14 @@
+{
+  "name": "visiondiary-desktop",
+  "version": "0.1.0",
+  "description": "VisionDiary 桌面端 —— 视频转可翻页影像手帐",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^33.2.0"
+  }
+}

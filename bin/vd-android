@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# VisionDiary 安卓抓取包装器
+exec python3 "$(dirname "$0")/vd_android.py" "$@"

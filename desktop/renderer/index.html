@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' file: data:; img-src file: data:; media-src file:; style-src 'self' 'unsafe-inline'; script-src 'self';" />
+<title>VisionDiary</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header id="topbar">
+    <div class="brand">🎬📔 VisionDiary</div>
+    <div class="spacer"></div>
+    <label class="datepick">日期
+      <select id="dateSel"></select>
+    </label>
+    <button id="refreshBtn" class="ghost" title="刷新">⟳</button>
+  </header>
+
+  <div id="shell">
+    <nav id="side">
+      <button class="navitem active" data-tab="work">📥 工作台</button>
+      <button class="navitem" data-tab="edit">✂️ 理解与剪辑</button>
+      <button class="navitem" data-tab="book">📖 手帐</button>
+      <button class="navitem" data-tab="style">🎨 风格</button>
+      <div class="side-foot">理解视频由 Claude 完成<br/>剪辑/转写本地跑</div>
+    </nav>
+
+    <main id="main">
+      <!-- 工作台 -->
+      <section class="tab active" id="tab-work">
+        <h2>把视频加入今天</h2>
+        <div id="drop" class="dropzone">
+          <div class="dz-big">拖视频到这里</div>
+          <div class="dz-sub">或 <button id="pickBtn" class="link">选择文件</button> · iPhone 用「图像捕捉」导入 inbox 也会出现在这</div>
+        </div>
+        <div class="linkbar">
+          <input id="urlInput" class="urlin" placeholder="粘贴视频链接（B站/抖音/YouTube…）下载进 inbox" />
+          <button id="fetchBtn" class="ghost">⬇ 下载链接</button>
+        </div>
+        <div class="row">
+          <button id="ingestBtn" class="primary">⚙️ 归集素材（ingest）</button>
+          <span class="hint">抽关键帧 + 中文逐字稿，存入当天</span>
+        </div>
+        <h3>inbox 待处理 <span id="inboxCount" class="pill"></span></h3>
+        <ul id="inboxList" class="filelist"></ul>
+
+        <h3>各日进度</h3>
+        <div id="dayCards" class="daycards"></div>
+      </section>
+
+      <!-- 理解与剪辑 -->
+      <section class="tab" id="tab-edit">
+        <h2>理解与剪辑 <span class="hint" id="editDate"></span></h2>
+        <div class="edit-grid">
+          <div class="col-frames">
+            <h3>关键帧 + 逐字稿（我据此理解）</h3>
+            <div id="clipsView"></div>
+          </div>
+          <div class="col-decision">
+            <h3>剪辑决策 diary.json</h3>
+            <div class="row">
+              <button id="scaffoldBtn" class="ghost">生成模板</button>
+              <select id="scaffoldStyle" class="mini"></select>
+              <button id="saveDiaryBtn" class="ghost">保存</button>
+            </div>
+            <textarea id="diaryJson" spellcheck="false" placeholder="先「生成模板」，或让 Claude 直接帮你填写这一段…"></textarea>
+            <div id="jsonErr" class="err"></div>
+            <div class="row">
+              <button id="copyPromptBtn" class="ghost">📋 复制给 Claude 的指令</button>
+              <button id="renderBtn" class="primary">🎬 渲染手帐（render）</button>
+            </div>
+            <p class="hint">流程：归集 → 让 Claude 看关键帧写好 diary.json → 渲染。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 手帐 -->
+      <section class="tab" id="tab-book">
+        <div class="row">
+          <h2>翻页手帐 <span class="hint" id="bookDate"></span></h2>
+          <div class="spacer"></div>
+          <button id="openExtBtn" class="ghost">↗ 浏览器打开</button>
+        </div>
+        <div id="bookWrap">
+          <div id="bookEmpty" class="empty">这一天还没生成手帐。去「理解与剪辑」渲染一本吧。</div>
+          <webview id="bookView" style="display:none"></webview>
+        </div>
+      </section>
+
+      <!-- 风格 -->
+      <section class="tab" id="tab-style">
+        <h2>剪辑风格</h2>
+        <div class="stylemaker">
+          <h3 style="margin-top:0">从参考视频提炼新风格</h3>
+          <p class="hint">给一个你想模仿的视频（链接或本地文件），抽出关键帧后让 Claude 分析它的节奏/调色/字幕/画幅，沉淀成一个新风格。</p>
+          <div class="linkbar">
+            <input id="refUrl" class="urlin" placeholder="参考视频链接（B站/抖音/YouTube…）" />
+            <input id="refName" class="mini namein" placeholder="风格名 如 my-style" />
+            <button id="refUrlBtn" class="ghost">⬇ 抽取素材</button>
+            <button id="refPickBtn" class="ghost">本地文件</button>
+          </div>
+          <div id="refResult" class="refresult"></div>
+        </div>
+        <h3>已有风格</h3>
+        <div id="styleCards" class="stylecards"></div>
+      </section>
+    </main>
+  </div>
+
+  <div id="console" class="collapsed">
+    <div id="consoleBar"><span>运行日志</span><button id="toggleLog" class="ghost mini">展开</button></div>
+    <pre id="logOut"></pre>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

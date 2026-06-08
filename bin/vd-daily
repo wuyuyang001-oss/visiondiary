@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# VisionDiary 每日自动捕获脚本
+#
+# 这一步「不需要模型」：自动把 inbox/ 里的新视频抽成关键帧+中文逐字稿，
+# 落进 state/<今天>/。适合挂 cron 每天跑，保证素材不丢。
+#
+# 真正的「理解 + 剪辑 + 生成手帐」需要模型(Claude)读关键帧后写 diary.json，
+# 两种触发方式：
+#   1) 手动：对 Claude 说「处理今天 VisionDiary 的视频」
+#   2) 定时：用 Claude Code 的 /schedule 建一个每天的远程任务跑同一句话
+#
+# 挂 cron 示例（每天 23:30 自动捕获今天的素材）：
+#   30 23 * * *  /Users/wuyuyang/Desktop/visiondiary/bin/vd-daily >> /Users/wuyuyang/Desktop/visiondiary/state/cron.log 2>&1
+set -e
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
+DATE="${1:-$(date +%F)}"
+echo "[vd-daily] $(date '+%F %T')  归集 $DATE 的素材"
+"$DIR/bin/vd" ingest --date "$DATE"
+"$DIR/bin/vd" status "$DATE"
+echo "[vd-daily] 素材已就绪。下一步让 Claude 理解并生成手帐："
+echo "           「处理 $DATE 的 VisionDiary 视频，生成手帐」"

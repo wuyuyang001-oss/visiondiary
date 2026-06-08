@@ -1,0 +1,23 @@
+# 依赖与二进制（可重新安装/下载，不进仓库）
+desktop/node_modules/
+node_modules/
+tools/
+
+# 用户数据与产物（隐私 + 体积）
+inbox/
+state/
+library/
+diary/
+assets/music/
+
+# 杂项
+.DS_Store
+*.log
+/tmp/
+.claude/
+
+# 保留空目录占位
+!inbox/.gitkeep
+!state/.gitkeep
+!diary/.gitkeep
+!library/.gitkeep

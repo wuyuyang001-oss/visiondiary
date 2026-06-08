@@ -1,0 +1,19 @@
+{
+  "name": "cinematic",
+  "display": "电影感叙事",
+  "description": "2.39:1 宽画幅黑边、冷暖对比调色、章节式居中字幕、留白节奏。",
+  "aspect": "2.39:1",
+  "fps": 24,
+  "color": {
+    "eq": "contrast=1.12:saturation=0.92:gamma=0.98",
+    "curves": "b='0/0.06 0.5/0.5 1/0.92':r='0/0 0.5/0.5 1/1.0'",
+    "colorbalance": "rs=-0.03:bs=0.06:rm=0.02:bm=0.03:rh=0.04:bh=-0.04",
+    "vignette": true
+  },
+  "pacing": { "crossfade": 0.5, "seg_fade": 0.5 },
+  "speed": 1.0,
+  "captions": { "size": 42, "position": "bottom", "primary": "F2EAD8", "outline": "000000", "box": false, "margin_v": 48, "bold": false },
+  "bgm": "",
+  "bgm_volume": 0.2,
+  "duck_original": true
+}

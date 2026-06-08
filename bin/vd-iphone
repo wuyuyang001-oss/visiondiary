@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# VisionDiary · iPhone 自动导出（从 Mac「照片」App 拉当天视频进 inbox）
+#
+# 适用场景：iPhone 开了「iCloud 照片 + 优化 iPhone 存储」，
+# 眼镜视频经「千问穿戴」App 存进 iPhone 相册后，会自动同步到这台 Mac 的「照片」图库。
+# 本脚本用系统自带 AppleScript 让「照片」把最近 N 天的视频导出到 inbox（自动从 iCloud 下原图）。
+#
+# 用法：
+#   bin/vd-iphone            # 导出最近 1 天的视频
+#   bin/vd-iphone 3          # 导出最近 3 天的视频
+#
+# ⚠️ 首次运行：系统会弹窗问「终端/Python 想要控制"照片"」→ 必须点【好】，
+#    若被拒：系统设置→隐私与安全性→自动化 里给它打勾。
+#
+# 省手机存储提示：手帐生成后，可在 iPhone/Mac「照片」里把这些视频删掉，
+#    iCloud 与手机缩略图一并回收。若完全不想用 iCloud，请改用「图像捕捉」USB 导入并勾「导入后删除」。
+set -e
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
+DAYS="${1:-1}"
+TMP="$(mktemp -d /tmp/vd_iphone.XXXXXX)"
+INBOX="$DIR/inbox"
+mkdir -p "$INBOX"
+
+echo "[iphone] 从「照片」导出最近 ${DAYS} 天的视频…（首次会请求权限）"
+
+/usr/bin/osascript <<APPLESCRIPT
+set cutoff to (current date) - ($DAYS * days)
+set destFolder to POSIX file "$TMP"
+tell application "Photos"
+  -- 取最近 N 天、文件名是视频的媒体项
+  set vids to (every media item whose date is greater than cutoff and (filename ends with ".mov" or filename ends with ".MOV" or filename ends with ".mp4" or filename ends with ".MP4" or filename ends with ".m4v"))
+  if (count of vids) is 0 then
+    return "NONE"
+  end if
+  export vids to destFolder with using originals
+  return (count of vids) as text
+end tell
+APPLESCRIPT
+
+# 把导出的视频按扩展名挑出来，加日期前缀放进 inbox（vd ingest 只认视频）
+shopt -s nullglob nocaseglob
+moved=0
+for f in "$TMP"/*.{mov,mp4,m4v}; do
+  base="$(basename "$f")"
+  day="$(date -r "$f" +%Y%m%d 2>/dev/null || date +%Y%m%d)"
+  dest="$INBOX/${day}_${base}"
+  i=1; while [ -e "$dest" ]; do dest="$INBOX/${day}_${i}_${base}"; i=$((i+1)); done
+  mv "$f" "$dest"
+  echo "[iphone] → inbox/$(basename "$dest")"
+  moved=$((moved+1))
+done
+rm -rf "$TMP"
+echo "[iphone] 完成，新增 $moved 个视频。下一步： bin/vd ingest"

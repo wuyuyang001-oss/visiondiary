@@ -1,0 +1,13 @@
+{
+  "name": "documentary",
+  "display": "纪实流水账",
+  "description": "按时间顺序、最少加工、保留原声，加时间/字幕。忠实记录一天。",
+  "aspect": "original",
+  "fps": 30,
+  "color": { "eq": "contrast=1.03:saturation=1.04", "vignette": false },
+  "pacing": { "crossfade": 0.0, "seg_fade": 0.12 },
+  "speed": 1.0,
+  "captions": { "size": 38, "position": "bottom", "primary": "FFFFFF", "outline": "1a1a1a", "box": false, "margin_v": 56 },
+  "bgm": "",
+  "bgm_volume": 0.0
+}
